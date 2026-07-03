@@ -24,8 +24,8 @@ from PyQt5.QtWidgets import (
     QCheckBox, QProgressBar, QSplitter, QFrame, QScrollArea,
     QComboBox, QMessageBox
 )
-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
-from PyQt5.QtGui import QFont, QPixmap, QImage
+from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QPropertyAnimation, QEasingCurve, pyqtProperty, QRect
+from PyQt5.QtGui import QFont, QPixmap, QImage, QPalette, QColor, QPainter, QLinearGradient, QBrush
 
 # 导入推理相关模块
 from model import get_unet_model, get_unetpp_model
@@ -63,6 +63,93 @@ class InferenceThread(QThread):
         except Exception as e:
             self.error_occurred.emit(f"推理过程出错: {str(e)}")
 
+class AnimatedWidget(QWidget):
+    """动画组件基类"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.animation = QPropertyAnimation(self, b"geometry")
+        self.animation.setDuration(300)
+        self.animation.setEasingCurve(QEasingCurve.OutCubic)
+        
+    def animate_expand(self):
+        current = self.geometry()
+        expanded = QRect(current.x() - 5, current.y() - 5, 
+                        current.width() + 10, current.height() + 10)
+        self.animation.setStartValue(current)
+        self.animation.setEndValue(expanded)
+        self.animation.start()
+        
+    def animate_shrink(self):
+        expanded = self.geometry()
+        normal = QRect(expanded.x() + 5, expanded.y() + 5, 
+                      expanded.width() - 10, expanded.height() - 10)
+        self.animation.setStartValue(expanded)
+        self.animation.setEndValue(normal)
+        self.animation.start()
+
+class StatusIndicatorWidget(QWidget):
+    """状态指示灯组件"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(20, 20)
+        self.status = 'inactive'  # inactive, active, processing, complete, error
+        
+        # 设置闪烁动画
+        self.flash_timer = QTimer()
+        self.flash_timer.timeout.connect(self.toggle_flash)
+        self.flash_state = False
+        
+    def set_status(self, status):
+        self.status = status
+        if status == 'processing':
+            self.flash_timer.start(500)  # 500ms闪烁
+        else:
+            self.flash_timer.stop()
+            self.flash_state = False
+        self.update()
+        
+    def toggle_flash(self):
+        self.flash_state = not self.flash_state
+        self.update()
+        
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        
+        center = self.rect().center()
+        radius = 8
+        
+        # 设置颜色
+        if self.status == 'inactive':
+            color = QColor(100, 100, 100)
+        elif self.status == 'active':
+            color = QColor(74, 144, 226)  # #4a90e2
+        elif self.status == 'processing':
+            if self.flash_state:
+                color = QColor(255, 165, 0)  # 橙色
+            else:
+                color = QColor(74, 144, 226)  # 蓝色
+        elif self.status == 'complete':
+            color = QColor(76, 175, 80)  # 绿色
+        elif self.status == 'error':
+            color = QColor(244, 67, 54)  # 红色
+        else:
+            color = QColor(100, 100, 100)
+            
+        # 绘制发光效果
+        for i in range(3):
+            alpha = 100 - i * 30
+            glow_color = QColor(color.red(), color.green(), color.blue(), alpha)
+            painter.setBrush(QBrush(glow_color))
+            painter.setPen(Qt.NoPen)
+            painter.drawEllipse(center.x() - radius - i, center.y() - radius - i, 
+                              (radius + i) * 2, (radius + i) * 2)
+            
+        # 绘制主体
+        painter.setBrush(QBrush(color))
+        painter.drawEllipse(center.x() - radius, center.y() - radius, 
+                          radius * 2, radius * 2)
+
 class ImageDisplayWidget(QWidget):
     """图像显示组件"""
     def __init__(self):
@@ -87,7 +174,7 @@ class ImageDisplayWidget(QWidget):
         
         if image is not None:
             ax.imshow(image, cmap=cmap)
-            ax.set_title(title)
+            ax.set_title(title, fontsize=12, pad=10)
             ax.axis('off')
             self.current_image = image
             
@@ -107,7 +194,7 @@ class ImageDisplayWidget(QWidget):
             overlay[..., 3] = alpha * (mask.astype(np.float32) / 255.0)
             
             ax.imshow(overlay, interpolation="none")
-            ax.set_title(title)
+            ax.set_title(title, fontsize=12, pad=10)
             ax.axis('off')
             
         self.canvas.draw()
@@ -122,10 +209,14 @@ class ParameterControlWidget(QWidget):
         
     def init_ui(self):
         layout = QVBoxLayout()
+        layout.setSpacing(15)
         
         # 窗口权重控制
-        weights_group = QGroupBox("窗口权重设置")
+        weights_group = QGroupBox("◆ AI 权重配置")
+        weights_group.setFont(QFont("Arial", 10, QFont.Bold))
         weights_layout = QGridLayout()
+        weights_layout.setSpacing(10)
+        weights_layout.setVerticalSpacing(15)
         
         self.weight_sliders = []
         self.weight_labels = []
@@ -134,12 +225,15 @@ class ParameterControlWidget(QWidget):
         
         for i in range(4):
             label = QLabel(f"尺度 {i+1}:")
+            label.setFont(QFont("Arial", 9))
             slider = QSlider(Qt.Horizontal)
             slider.setRange(0, 100)
             slider.setValue(int(initial_weights[i] * 10))  # 转换为滑块值
             slider.valueChanged.connect(self.on_parameter_changed)
             
             value_label = QLabel("5.0")
+            value_label.setFont(QFont("Arial", 9))
+            value_label.setMinimumWidth(30)
             
             weights_layout.addWidget(label, i, 0)
             weights_layout.addWidget(slider, i, 1)
@@ -152,21 +246,30 @@ class ParameterControlWidget(QWidget):
         layout.addWidget(weights_group)
         
         # 阈值控制
-        threshold_group = QGroupBox("阈值设置")
+        threshold_group = QGroupBox("◆ 智能阈值")
+        threshold_group.setFont(QFont("Arial", 10, QFont.Bold))
         threshold_layout = QGridLayout()
+        threshold_layout.setSpacing(10)
+        threshold_layout.setVerticalSpacing(15)
         
         # 概率阈值
-        threshold_layout.addWidget(QLabel("概率阈值:"), 0, 0)
+        prob_label = QLabel("概率阈值:")
+        prob_label.setFont(QFont("Arial", 9))
+        threshold_layout.addWidget(prob_label, 0, 0)
         self.prob_threshold_slider = QSlider(Qt.Horizontal)
         self.prob_threshold_slider.setRange(0, 100)
         self.prob_threshold_slider.setValue(40)  # 0.2 * 100 = 20
         self.prob_threshold_slider.valueChanged.connect(self.on_parameter_changed)
         threshold_layout.addWidget(self.prob_threshold_slider, 0, 1)
         self.prob_threshold_label = QLabel("0.20")
+        self.prob_threshold_label.setFont(QFont("Arial", 9))
+        self.prob_threshold_label.setMinimumWidth(30)
         threshold_layout.addWidget(self.prob_threshold_label, 0, 2)
         
         # 最小面积阈值
-        threshold_layout.addWidget(QLabel("最小面积:"), 1, 0)
+        min_area_label = QLabel("最小面积:")
+        min_area_label.setFont(QFont("Arial", 9))
+        threshold_layout.addWidget(min_area_label, 1, 0)
         self.min_area_spinbox = QSpinBox()
         self.min_area_spinbox.setRange(1, 1000)
         self.min_area_spinbox.setValue(100)
@@ -174,7 +277,9 @@ class ParameterControlWidget(QWidget):
         threshold_layout.addWidget(self.min_area_spinbox, 1, 1)
         
         # 最大面积阈值
-        threshold_layout.addWidget(QLabel("最大面积:"), 2, 0)
+        max_area_label = QLabel("最大面积:")
+        max_area_label.setFont(QFont("Arial", 9))
+        threshold_layout.addWidget(max_area_label, 2, 0)
         self.max_area_spinbox = QSpinBox()
         self.max_area_spinbox.setRange(1000, 50000)
         self.max_area_spinbox.setValue(8000)
@@ -185,18 +290,24 @@ class ParameterControlWidget(QWidget):
         layout.addWidget(threshold_group)
         
         # 滑动窗口设置
-        window_group = QGroupBox("滑动窗口设置")
+        window_group = QGroupBox("◆ 滑动窗口参数")
+        window_group.setFont(QFont("Arial", 10, QFont.Bold))
         window_layout = QVBoxLayout()
+        window_layout.setSpacing(10)
         
         # 重叠率设置
         overlap_layout = QHBoxLayout()
-        overlap_layout.addWidget(QLabel("重叠率:"))
+        overlap_label = QLabel("重叠率:")
+        overlap_label.setFont(QFont("Arial", 9))
+        overlap_layout.addWidget(overlap_label)
         self.overlap_ratio_slider = QSlider(Qt.Horizontal)
         self.overlap_ratio_slider.setRange(20, 90)  # 20%-90%
         self.overlap_ratio_slider.setValue(80)  # 0.8 * 100 = 80, 与inference.py一致
         self.overlap_ratio_slider.valueChanged.connect(self.on_parameter_changed)
         overlap_layout.addWidget(self.overlap_ratio_slider)
         self.overlap_ratio_label = QLabel("0.80")
+        self.overlap_ratio_label.setFont(QFont("Arial", 9))
+        self.overlap_ratio_label.setMinimumWidth(30)
         overlap_layout.addWidget(self.overlap_ratio_label)
         window_layout.addLayout(overlap_layout)
         
@@ -204,22 +315,29 @@ class ParameterControlWidget(QWidget):
         layout.addWidget(window_group)
         
         # X射线前置处理
-        xray_group = QGroupBox("X射线前置处理")
+        xray_group = QGroupBox("◆ X-Ray 前处理")
+        xray_group.setFont(QFont("Arial", 10, QFont.Bold))
         xray_layout = QVBoxLayout()
+        xray_layout.setSpacing(10)
         
         self.enable_xray_checkbox = QCheckBox("启用X射线前置处理")
+        self.enable_xray_checkbox.setFont(QFont("Arial", 9))
         self.enable_xray_checkbox.setChecked(True)
         self.enable_xray_checkbox.stateChanged.connect(self.on_parameter_changed)
         xray_layout.addWidget(self.enable_xray_checkbox)
         
         margin_layout = QHBoxLayout()
-        margin_layout.addWidget(QLabel("边距比例:"))
+        margin_label = QLabel("边距比例:")
+        margin_label.setFont(QFont("Arial", 9))
+        margin_layout.addWidget(margin_label)
         self.margin_ratio_slider = QSlider(Qt.Horizontal)
         self.margin_ratio_slider.setRange(1, 20)
         self.margin_ratio_slider.setValue(5)  # 0.05 * 100 = 5, 与inference.py中XRAY_MARGIN_RATIO一致
         self.margin_ratio_slider.valueChanged.connect(self.on_parameter_changed)
         margin_layout.addWidget(self.margin_ratio_slider)
         self.margin_ratio_label = QLabel("0.05")
+        self.margin_ratio_label.setFont(QFont("Arial", 9))
+        self.margin_ratio_label.setMinimumWidth(30)
         margin_layout.addWidget(self.margin_ratio_label)
         xray_layout.addLayout(margin_layout)
         
@@ -281,31 +399,256 @@ class WeldDetectionGUI(QMainWindow):
         self.load_model()
         
     def init_ui(self):
-        self.setWindowTitle("焊缝缺陷检测系统 v1.0")
-        self.setGeometry(100, 100, 1600, 1000)
+        self.setWindowTitle("材料与工艺保证中心检测图像智能识别与分析系统")
+        self.setGeometry(50, 50, 1600, 1000)
+        
+        # 设置简约科技风应用程序样式
+        self.setStyleSheet("""
+            QMainWindow {
+                background-color: #1a1a1a;
+                color: #e0e0e0;
+            }
+            QGroupBox {
+                font-weight: bold;
+                border: 1px solid #555555;
+                border-radius: 8px;
+                margin-top: 1ex;
+                padding-top: 15px;
+                background-color: #2a2a2a;
+                font-size: 11pt;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                left: 15px;
+                padding: 0 10px 0 10px;
+                color: #ffffff;
+                font-weight: bold;
+            }
+            QPushButton {
+                background-color: #3a3a3a;
+                border: 1px solid #4a90e2;
+                color: #ffffff;
+                padding: 10px 20px;
+                border-radius: 6px;
+                font-weight: bold;
+                font-size: 10pt;
+                min-height: 25px;
+            }
+            QPushButton:hover {
+                background-color: #4a90e2;
+                border: 1px solid #5ba0f2;
+            }
+            QPushButton:disabled {
+                background-color: #2a2a2a;
+                border: 1px solid #666666;
+                color: #888888;
+            }
+            QPushButton:pressed {
+                background-color: #2a70c2;
+                border: 1px solid #4a90e2;
+            }
+            QTabWidget::pane {
+                border: 1px solid #555555;
+                border-radius: 8px;
+                background-color: #2a2a2a;
+            }
+            QTabBar::tab {
+                background-color: #3a3a3a;
+                padding: 10px 20px;
+                margin-right: 2px;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
+                border: 1px solid #555555;
+                font-size: 10pt;
+                font-weight: bold;
+                color: #ffffff;
+            }
+            QTabBar::tab:selected {
+                background-color: #4a90e2;
+                color: #ffffff;
+                border: 1px solid #4a90e2;
+            }
+            QSlider::groove:horizontal {
+                border: none;
+                height: 8px;
+                background-color: #3a3a3a;
+                border-radius: 4px;
+            }
+            QSlider::handle:horizontal {
+                background-color: #4a90e2;
+                border: none;
+                width: 18px;
+                height: 18px;
+                margin: -5px 0;
+                border-radius: 9px;
+            }
+            QSlider::handle:horizontal:hover {
+                background-color: #5ba0f2;
+            }
+            QProgressBar {
+                border: 1px solid #555555;
+                border-radius: 6px;
+                text-align: center;
+                background-color: #3a3a3a;
+                color: #ffffff;
+                font-weight: bold;
+            }
+            QProgressBar::chunk {
+                background-color: #4a90e2;
+                border-radius: 5px;
+                margin: 1px;
+            }
+            QLabel {
+                color: #ffffff;
+                font-size: 10pt;
+            }
+            QCheckBox {
+                font-size: 10pt;
+                spacing: 5px;
+                color: #ffffff;
+            }
+            QCheckBox::indicator {
+                width: 16px;
+                height: 16px;
+                border: 1px solid #666666;
+                border-radius: 3px;
+                background-color: #3a3a3a;
+            }
+            QCheckBox::indicator:checked {
+                background-color: #4a90e2;
+                border: 1px solid #4a90e2;
+            }
+            QCheckBox::indicator:checked:hover {
+                background-color: #5ba0f2;
+            }
+            QSpinBox {
+                padding: 5px;
+                border: 1px solid #666666;
+                border-radius: 4px;
+                background-color: #3a3a3a;
+                color: #ffffff;
+                font-size: 10pt;
+            }
+            QSpinBox:focus {
+                border: 1px solid #4a90e2;
+            }
+            QTextEdit {
+                border: 1px solid #555555;
+                border-radius: 6px;
+                background-color: #1a1a1a;
+                color: #ffffff;
+                font-family: 'Consolas', 'Courier New', monospace;
+                font-size: 10pt;
+                selection-background-color: #4a90e2;
+            }
+            QScrollBar:vertical {
+                border: 1px solid #555555;
+                background-color: #3a3a3a;
+                width: 14px;
+                border-radius: 7px;
+            }
+            QScrollBar::handle:vertical {
+                background-color: #4a90e2;
+                border-radius: 6px;
+                min-height: 20px;
+                margin: 1px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background-color: #5ba0f2;
+            }
+        """)
+        
+        # 创建简洁科技风标题栏
+        title_bar = QWidget()
+        title_bar.setStyleSheet("""
+            background-color: #2a2a2a;
+            padding: 15px;
+            border-bottom: 2px solid #4a90e2;
+        """)
+        title_layout = QHBoxLayout()
+        
+        title_label = QLabel("材料与工艺保证中心检测图像智能识别与分析系统")
+        title_label.setStyleSheet("""
+            color: #ffffff;
+            font-size: 18pt;
+            font-weight: bold;
+            font-family: "Microsoft YaHei", "Arial", sans-serif;
+        """)
+        title_label.setAlignment(Qt.AlignCenter)
+        title_layout.addWidget(title_label)
+        
+        title_bar.setLayout(title_layout)
         
         # 创建中央部件
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         
         # 主布局
-        main_layout = QHBoxLayout()
+        main_layout = QVBoxLayout()
+        main_layout.setSpacing(0)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addWidget(title_bar)
+        
+        # 内容布局
+        content_layout = QHBoxLayout()
+        content_layout.setSpacing(10)
+        content_layout.setContentsMargins(10, 10, 10, 10)
         
         # 左侧：参数控制面板
         left_panel = QWidget()
-        left_panel.setFixedWidth(350)
+        left_panel.setFixedWidth(380)
+        left_panel.setStyleSheet("""
+            background-color: #2a2a2a;
+            border-radius: 8px;
+            border: 1px solid #444444;
+        """)
         left_layout = QVBoxLayout()
+        left_layout.setSpacing(15)
+        left_layout.setContentsMargins(15, 15, 15, 15)
         
-        # 文件操作
-        file_group = QGroupBox("文件操作")
+        # 文件操作和状态指示
+        file_group = QGroupBox("◆ 文件操作 & 系统状态")
         file_layout = QVBoxLayout()
+        file_layout.setSpacing(10)
         
-        self.upload_btn = QPushButton("选择图片")
+        # 文件操作和状态指示
+        file_status_layout = QHBoxLayout()
+        self.upload_btn = QPushButton("🗂 选择图片")
         self.upload_btn.clicked.connect(self.upload_image)
-        file_layout.addWidget(self.upload_btn)
+        file_status_layout.addWidget(self.upload_btn)
         
-        self.current_file_label = QLabel("未选择文件")
+        # 添加状态指示灯
+        self.file_status_indicator = StatusIndicatorWidget()
+        self.model_status_indicator = StatusIndicatorWidget()
+        self.processing_status_indicator = StatusIndicatorWidget()
+        
+        status_layout = QVBoxLayout()
+        status_layout.setSpacing(5)
+        
+        file_indicator_layout = QHBoxLayout()
+        file_indicator_layout.addWidget(QLabel("文件:"))
+        file_indicator_layout.addWidget(self.file_status_indicator)
+        file_indicator_layout.addStretch()
+        status_layout.addLayout(file_indicator_layout)
+        
+        model_indicator_layout = QHBoxLayout()
+        model_indicator_layout.addWidget(QLabel("模型:"))
+        model_indicator_layout.addWidget(self.model_status_indicator)
+        model_indicator_layout.addStretch()
+        status_layout.addLayout(model_indicator_layout)
+        
+        proc_indicator_layout = QHBoxLayout()
+        proc_indicator_layout.addWidget(QLabel("处理:"))
+        proc_indicator_layout.addWidget(self.processing_status_indicator)
+        proc_indicator_layout.addStretch()
+        status_layout.addLayout(proc_indicator_layout)
+        
+        file_status_layout.addLayout(status_layout)
+        file_layout.addLayout(file_status_layout)
+        
+        self.current_file_label = QLabel("⚠ 未选择文件")
         self.current_file_label.setWordWrap(True)
+        self.current_file_label.setStyleSheet("font-size: 9pt; color: #FFA726;")
         file_layout.addWidget(self.current_file_label)
         
         file_group.setLayout(file_layout)
@@ -318,16 +661,17 @@ class WeldDetectionGUI(QMainWindow):
         
         # 按钮区域
         button_layout = QHBoxLayout()
+        button_layout.setSpacing(10)
         
         # 更新参数按钮
-        self.update_params_btn = QPushButton("更新参数")
+        self.update_params_btn = QPushButton("▶ 更新参数")
         self.update_params_btn.clicked.connect(self.update_display_with_new_params)
         self.update_params_btn.setEnabled(False)
         self.update_params_btn.setToolTip("调整参数后点击此按钮更新显示结果")
         button_layout.addWidget(self.update_params_btn)
         
         # 执行按钮
-        self.run_btn = QPushButton("开始检测")
+        self.run_btn = QPushButton("⚡ AI 检测")
         self.run_btn.clicked.connect(self.run_inference)
         self.run_btn.setEnabled(False)
         button_layout.addWidget(self.run_btn)
@@ -335,25 +679,28 @@ class WeldDetectionGUI(QMainWindow):
         left_layout.addLayout(button_layout)
         
         # 进度条组
-        progress_group = QGroupBox("推理进度")
+        progress_group = QGroupBox("◆ AI 计算进度")
         progress_layout = QVBoxLayout()
+        progress_layout.setSpacing(10)
         
         # 总进度条
         self.overall_progress_bar = QProgressBar()
         self.overall_progress_bar.setVisible(False)
+        self.overall_progress_bar.setFixedHeight(20)
         progress_layout.addWidget(QLabel("总进度:"))
         progress_layout.addWidget(self.overall_progress_bar)
         
         # 当前尺度进度条
         self.scale_progress_bar = QProgressBar()
         self.scale_progress_bar.setVisible(False)
+        self.scale_progress_bar.setFixedHeight(20)
         progress_layout.addWidget(QLabel("当前尺度:"))
         progress_layout.addWidget(self.scale_progress_bar)
         
         # 进度详情标签
         self.progress_detail_label = QLabel("")
         self.progress_detail_label.setWordWrap(True)
-        self.progress_detail_label.setStyleSheet("font-size: 10px; color: #666;")
+        self.progress_detail_label.setStyleSheet("font-size: 9pt; color: #6c757d;")
         progress_layout.addWidget(self.progress_detail_label)
         
         progress_group.setLayout(progress_layout)
@@ -363,6 +710,7 @@ class WeldDetectionGUI(QMainWindow):
         self.status_text = QTextEdit()
         self.status_text.setMaximumHeight(150)
         self.status_text.setReadOnly(True)
+        left_layout.addWidget(QLabel("◆ 系统日志 & 实时监控:"))
         left_layout.addWidget(self.status_text)
         
         left_layout.addStretch()
@@ -370,10 +718,17 @@ class WeldDetectionGUI(QMainWindow):
         
         # 右侧：显示区域
         right_panel = QWidget()
+        right_panel.setStyleSheet("""
+            background-color: #2a2a2a;
+            border-radius: 8px;
+            border: 1px solid #444444;
+        """)
         right_layout = QVBoxLayout()
+        right_layout.setContentsMargins(5, 5, 5, 5)
         
         # 选项卡
         self.tab_widget = QTabWidget()
+        self.tab_widget.setStyleSheet("QTabWidget::pane { border: 1px solid #dee2e6; }")
         
         # 原始图像标签页
         self.original_display = ImageDisplayWidget()
@@ -397,70 +752,31 @@ class WeldDetectionGUI(QMainWindow):
         right_layout.addWidget(self.tab_widget)
         right_panel.setLayout(right_layout)
         
+        # 添加到内容布局
+        content_layout.addWidget(left_panel)
+        content_layout.addWidget(right_panel)
+        
         # 添加到主布局
-        main_layout.addWidget(left_panel)
-        main_layout.addWidget(right_panel)
-        
+        main_layout.addLayout(content_layout)
         central_widget.setLayout(main_layout)
-        
-        # 设置样式
-        self.setStyleSheet("""
-            QMainWindow {
-                background-color: #f0f0f0;
-            }
-            QGroupBox {
-                font-weight: bold;
-                border: 2px solid #cccccc;
-                border-radius: 5px;
-                margin-top: 1ex;
-                padding-top: 10px;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 10px;
-                padding: 0 5px 0 5px;
-            }
-            QPushButton {
-                background-color: #4CAF50;
-                border: none;
-                color: white;
-                padding: 8px 16px;
-                border-radius: 4px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #45a049;
-            }
-            QPushButton:disabled {
-                background-color: #cccccc;
-            }
-            QTabWidget::pane {
-                border: 1px solid #cccccc;
-            }
-            QTabBar::tab {
-                background-color: #e0e0e0;
-                padding: 8px;
-                margin-right: 2px;
-            }
-            QTabBar::tab:selected {
-                background-color: #4CAF50;
-                color: white;
-            }
-        """)
         
     def load_model(self):
         """加载模型"""
         try:
+            self.model_status_indicator.set_status('processing')
             self.log_message("正在加载模型...")
             
             success = self.inference_engine.load_model()
             if success:
-                self.log_message(f"模型加载成功! 设备: {self.inference_engine.device}")
+                self.model_status_indicator.set_status('complete')
+                self.log_message(f"✓ 模型加载成功! 设备: {self.inference_engine.device}")
             else:
-                self.log_message("模型加载失败: 文件不存在或格式错误")
+                self.model_status_indicator.set_status('error')
+                self.log_message("✗ 模型加载失败: 文件不存在或格式错误")
             
         except Exception as e:
-            self.log_message(f"模型加载失败: {str(e)}")
+            self.model_status_indicator.set_status('error')
+            self.log_message(f"✗ 模型加载失败: {str(e)}")
             
     def upload_image(self):
         """上传图片"""
@@ -472,15 +788,21 @@ class WeldDetectionGUI(QMainWindow):
         )
         
         if file_path:
+            self.file_status_indicator.set_status('processing')
             self.current_image_path = file_path
-            self.current_file_label.setText(f"当前文件: {os.path.basename(file_path)}")
+            self.current_file_label.setText(f"✓ 当前文件: {os.path.basename(file_path)}")
+            self.current_file_label.setStyleSheet("font-size: 9pt; color: #4CAF50;")
             self.run_btn.setEnabled(True)
             
             # 显示原始图像
             image = cv2.imread(file_path, cv2.IMREAD_GRAYSCALE)
             if image is not None:
+                self.file_status_indicator.set_status('complete')
                 self.original_display.display_image(image, "原始图像")
-                self.log_message(f"图片加载成功: {image.shape}")
+                self.log_message(f"✓ 图片加载成功: {image.shape}")
+            else:
+                self.file_status_indicator.set_status('error')
+                self.log_message(f"✗ 图片加载失败")
                 
     def log_message(self, message):
         """记录日志消息"""
@@ -499,6 +821,7 @@ class WeldDetectionGUI(QMainWindow):
         if not self.current_image_path or not self.inference_engine.model:
             return
             
+        self.processing_status_indicator.set_status('processing')
         self.run_btn.setEnabled(False)
         self.show_progress_bars(True)
         
@@ -536,21 +859,23 @@ class WeldDetectionGUI(QMainWindow):
         
     def on_inference_complete(self, result):
         """推理完成回调"""
+        self.processing_status_indicator.set_status('complete')
         self.current_result = result
         self.show_progress_bars(False)
         self.run_btn.setEnabled(True)
         
         # 显示结果
         self.display_results(result)
-        self.log_message("推理完成!")
+        self.log_message("✓ AI 推理完成!")
         
     def on_inference_error(self, error_msg):
         """推理错误回调"""
+        self.processing_status_indicator.set_status('error')
         self.show_progress_bars(False)
         self.run_btn.setEnabled(True)
-        self.log_message(f"错误: {error_msg}")
+        self.log_message(f"✗ 错误: {error_msg}")
         
-        QMessageBox.critical(self, "错误", error_msg)
+        QMessageBox.critical(self, "✗ 系统错误", error_msg)
         
     def display_results(self, result):
         """显示推理结果"""

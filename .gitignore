@@ -8,6 +8,7 @@ viz
 fakeshow
 files
 usedPic
-*.txt 
+*.txt
 .claude
 *.json
+LANGJINCHI
