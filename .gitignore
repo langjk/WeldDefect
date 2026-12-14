@@ -1,17 +1,23 @@
+# 环境与缓存
 venv
-dataset
-*.png
-*.pth
 __pycache__
+.claude
+
+# 数据与模型（体积大，不入库）
+dataset
+LANGJINCHI
+*.pth
+*.png
+*.zip
+*.json
+*.txt
+!requirements.txt
+
+# 打包产物
 build/
 dist/
 release/
+
+# 历史输出与杂项（训练可视化、演示图、视频等）
+archive/
 viz
-*.zip
-fakeshow
-files
-usedPic
-*.txt
-.claude
-*.json
-LANGJINCHI
