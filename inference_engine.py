@@ -221,7 +221,7 @@ class WeldInferenceEngine:
         return prob_map, binary_mask
     
     def calculate_window_sizes(self, image_shape: Tuple[int, int], 
-                             size_ratios: List[float] = [0.9, 0.7, 0.5, 0.3]) -> List[int]:
+                             size_ratios: List[float] = [0.9, 0.7, 0.5]) -> List[int]:
         """计算多尺度窗口大小"""
         h, w = image_shape
         min_dimension = min(h, w)
@@ -235,11 +235,15 @@ class WeldInferenceEngine:
         return window_sizes
     
     def multiscale_sliding_window_inference(self, image_array: np.ndarray, 
-                                          size_ratios: List[float] = [0.9, 0.7, 0.5, 0.3],
-                                          scale_weights: List[float] = [1.0, 1.0, 1.0, 1.0],
+                                          size_ratios: List[float] = [0.9, 0.7, 0.5],
+                                          scale_weights: List[float] = [1.0, 1.0, 1.0],
                                           overlap_ratio: float = 0.5,
                                           threshold: float = 0.5) -> Tuple[np.ndarray, np.ndarray, List]:
         """多尺度滑动窗口推理"""
+        if not size_ratios or len(size_ratios) != len(scale_weights):
+            raise ValueError("尺度比例与尺度权重必须数量一致且不能为空")
+        if sum(scale_weights) <= 0:
+            raise ValueError("尺度权重之和必须大于 0")
         
         # 计算窗口大小
         window_sizes = self.calculate_window_sizes(image_array.shape, size_ratios)
@@ -341,8 +345,8 @@ class WeldInferenceEngine:
         # 多尺度推理
         merged_prob, binary_mask, scale_maps = self.multiscale_sliding_window_inference(
             processed_image,
-            params.get('window_size_ratios', [0.9, 0.7, 0.5, 0.3]),
-            params.get('scale_weights', [1.0, 1.0, 1.0, 1.0]),
+            params.get('window_size_ratios', [0.9, 0.7, 0.5]),
+            params.get('scale_weights', [1.0, 1.0, 1.0]),
             params.get('overlap_ratio', 0.8),
             params.get('probability_threshold', 0.5)
         )

@@ -3,6 +3,9 @@ dataset
 *.png
 *.pth
 __pycache__
+build/
+dist/
+release/
 viz
 *.zip
 fakeshow
